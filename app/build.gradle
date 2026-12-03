@@ -15,6 +15,7 @@ if (keystoreConfigured) {
 android {
     namespace 'com.gfnshortcuts'
     compileSdk 34
+    buildToolsVersion '34.0.0'
 
     defaultConfig {
         applicationId "com.gfnshortcuts"
