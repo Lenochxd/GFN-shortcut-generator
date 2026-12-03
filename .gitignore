@@ -1,0 +1,7 @@
+# Android SDK / JDK for building
+/android/sdk/
+/Android/
+.gradle/
+build/
+*.iml
+local.properties

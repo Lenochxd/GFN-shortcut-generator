@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GFN Shortcuts</string>
+    <string name="accessibility_label">GFN Shortcuts auto-play</string>
+    <string name="accessibility_desc">Automatically presses the Play button in GeForce NOW when you launch a game shortcut.</string>
+</resources>
