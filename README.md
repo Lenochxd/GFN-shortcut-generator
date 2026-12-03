@@ -62,3 +62,34 @@ game's details page in the official GeForce NOW app.
 
 The numeric ids are CMS ids; the UUID is the parent app id the GeForce NOW deep link
 uses.
+
+## CI/CD
+
+GitHub Actions workflows live in `.github/workflows/`:
+
+- **`ci.yml`** — on every push and pull request: builds the debug APK, runs the
+  unit tests, runs lint, and uploads the APK as a build artifact.
+- **`release.yml`** — on a `v*` tag push (or manual "Run workflow"): builds a
+  release APK and publishes it to GitHub Releases with release notes.
+- **`deploy.yml`** — optional: installs the APK onto an ADB-connected device from a
+  self-hosted runner (see the file header for setup).
+
+Release signing: the release build uses `keystore.properties` when present and falls
+back to the debug key otherwise (fine for sideloading). To sign releases properly,
+add these repository secrets and the workflow will use them:
+
+| Secret | Value |
+| ------ | ----- |
+| `KEYSTORE_BASE64` | `base64 -w0 keystore.jks` |
+| `KEYSTORE_PASSWORD` | keystore password |
+| `KEY_ALIAS` | key alias |
+| `KEY_PASSWORD` | key password |
+
+Create the keystore once with:
+
+```bash
+keytool -genkeypair -v -keystore keystore.jks -alias gfnshortcuts \
+  -keyalg RSA -keysize 2048 -validity 10000
+```
+
+The workflows need no other configuration — push the repo to GitHub and they run.

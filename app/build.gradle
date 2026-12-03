@@ -2,6 +2,16 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing comes from keystore.properties (gitignored, provided by CI from
+// secrets). When absent, release falls back to the debug key so `assembleRelease`
+// always produces an installable APK locally.
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+def keystoreProperties = new Properties()
+def keystoreConfigured = keystorePropertiesFile.exists()
+if (keystoreConfigured) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
 android {
     namespace 'com.gfnshortcuts'
     compileSdk 34
@@ -14,9 +24,21 @@ android {
         versionName "1.0"
     }
 
+    signingConfigs {
+        release {
+            if (keystoreConfigured) {
+                storeFile file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig keystoreConfigured ? signingConfigs.release : signingConfigs.debug
         }
     }
 
@@ -24,4 +46,8 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
 }

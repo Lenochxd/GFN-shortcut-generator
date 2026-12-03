@@ -5,3 +5,8 @@
 build/
 *.iml
 local.properties
+
+# Signing keys (never commit these)
+keystore.properties
+*.jks
+*.keystore
