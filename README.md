@@ -52,16 +52,18 @@ game's details page in the official GeForce NOW app.
 
 ## How it works (technical)
 
-- Public catalog: `https://static.nvidiagrid.net/supported-public-game-list/locales/gfnpc-en-US.json`
-  (numeric per-store ids, no auth).
 - Sign-in: NVIDIA device flow at `login.nvidia.com/device/authorize` + `/token`
   (client id `q61ddeJrVt7O90Nl-P-N7I36yctih4Ml6FyXLrb6j-U`, default NVIDIA idp).
-- Catalog UUID lookup: `apps.gxn.nvidia.com/graphql` with the
-  `apps(language, variantIds) { items { id variants { id } } }` query, authorised by
-  the `id_token` (`Authorization: GFNJWT <id_token>`) and the standard LCARS headers.
+- Region `vpcId`: `GET https://prod.cloudmatchbeta.nvidiagrid.net/v2/serverInfo`
+  (with `GFNJWT <id_token>` headers) → `requestStatus.serverId`.
+- Full catalog: `apps.gxn.nvidia.com/graphql`, paginated
+  `apps(vpcId, language, first, after, filters) { pageInfo { … } items { id title variants { id appStore } } }`
+  (authorised by the `id_token` and the standard LCARS headers). This lists every
+  game the account can see — including owned titles that aren't in the public list.
 
-The numeric ids are CMS ids; the UUID is the parent app id the GeForce NOW deep link
-uses.
+A read-only public list (`static.nvidiagrid.net/.../gfnpc-en-US.json`) is shown before
+sign-in as a quick preview; after sign-in it is replaced by the complete catalog. The
+deep link uses each game's app UUID.
 
 ## CI/CD
 

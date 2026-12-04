@@ -27,7 +27,6 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
@@ -108,7 +107,7 @@ public class MainActivity extends Activity {
                     applyFilter(search.getText().toString());
                     refreshStatus();
                     if (GameStore.idToken(MainActivity.this) != null) {
-                        resolveUuids();
+                        loadFullCatalog();
                     }
                 });
             } catch (Exception e) {
@@ -204,34 +203,30 @@ public class MainActivity extends Activity {
                         pendingAuth = null;
                         if (authDialog != null) authDialog.dismiss();
                         refreshStatus();
-                        resolveUuids();
+                        loadFullCatalog();
                     });
                 }
             }).start();
         }
     };
 
-    private void resolveUuids() {
-        status.setText("Resolving game IDs…");
+    private void loadFullCatalog() {
+        status.setText("Loading library…");
         new Thread(() -> {
             try {
-                List<Long> ids = new ArrayList<>();
-                for (Game g : allGames) ids.add(g.cmsId);
-                Map<Long, String> map = GfnApi.resolveUuids(GameStore.idToken(this), ids);
-                for (Game g : allGames) {
-                    String u = map.get(g.cmsId);
-                    if (u != null) {
-                        g.uuid = u;
-                        GameStore.setUuid(this, g.cmsId, u);
-                    }
-                }
+                String idToken = GameStore.idToken(this);
+                String vpcId = GfnApi.getVpcId(idToken);
+                List<Game> catalog = GfnApi.fetchCatalog(idToken, vpcId);
                 runOnUiThread(() -> {
+                    allGames.clear();
+                    allGames.addAll(catalog);
+                    applyFilter(search.getText().toString());
                     refreshStatus();
-                    Toast.makeText(this, "Game IDs ready", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Loaded " + catalog.size() + " games", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    status.setText("ID lookup failed: " + e.getMessage());
+                    status.setText("Library load failed: " + e.getMessage());
                 });
             }
         }).start();
@@ -271,7 +266,7 @@ public class MainActivity extends Activity {
         GameStore.log(this, "createShortcut isRequestPinShortcutSupported="
                 + (sm != null && sm.isRequestPinShortcutSupported()));
         if (sm != null && sm.isRequestPinShortcutSupported()) {
-            ShortcutInfo si = new ShortcutInfo.Builder(this, "game-" + game.cmsId)
+            ShortcutInfo si = new ShortcutInfo.Builder(this, "game-" + game.uuid.replace("-", ""))
                     .setShortLabel(game.title)
                     .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
                     .setIntent(launch)

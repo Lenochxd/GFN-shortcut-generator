@@ -27,6 +27,7 @@ public class GfnApi {
     public static final String PUBLIC_LIST_URL =
             "https://static.nvidiagrid.net/supported-public-game-list/locales/gfnpc-en-US.json";
     public static final String GRAPHQL_URL = "https://apps.gxn.nvidia.com/graphql";
+    public static final String SERVER_INFO_URL = "https://prod.cloudmatchbeta.nvidiagrid.net/v2/serverInfo";
 
     private static final String DEVICE_AUTHORIZE = "https://login.nvidia.com/device/authorize";
     private static final String TOKEN_URL = "https://login.nvidia.com/token";
@@ -75,6 +76,10 @@ public class GfnApi {
 
     private static String get(String url) throws Exception {
         return request("GET", url, null, null, null);
+    }
+
+    private static String getWithHeaders(String url, Map<String, String> headers) throws Exception {
+        return request("GET", url, headers, null, null);
     }
 
     private static String enc(String s) throws Exception {
@@ -201,6 +206,69 @@ public class GfnApi {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.getJSONObject(i);
             games.add(new Game(o.optLong("id"), o.optString("title"), o.optString("store")));
+        }
+        return games;
+    }
+
+    // ----- Full catalog (needs sign-in): includes games the account owns -----
+
+    /** Resolves the account's region vpcId from the provider server-info endpoint. */
+    public static String getVpcId(String idToken) throws Exception {
+        String resp = getWithHeaders(SERVER_INFO_URL, lcarsHeaders(idToken));
+        JSONObject o = new JSONObject(resp);
+        return o.getJSONObject("requestStatus").getString("serverId");
+    }
+
+    /**
+     * Fetches every game in the catalog (paginated) with its app UUID and title.
+     * Unlike the public list, this includes games the signed-in account owns.
+     */
+    public static List<Game> fetchCatalog(String idToken, String vpcId) throws Exception {
+        final String query =
+                "query($vpcId:String!,$locale:String!,$first:Int!,$after:String!,$filters:AppFilterFields!)"
+                        + "{ apps(vpcId:$vpcId, language:$locale, first:$first, after:$after, filters:$filters)"
+                        + " { pageInfo { hasNextPage endCursor totalCount }"
+                        + " items { id title variants { id appStore } } } }";
+
+        List<Game> games = new ArrayList<>();
+        String cursor = "";
+        while (true) {
+            JSONObject vars = new JSONObject();
+            vars.put("vpcId", vpcId);
+            vars.put("locale", "en_US");
+            vars.put("first", 200);
+            vars.put("after", cursor);
+            vars.put("filters", new JSONObject());
+
+            JSONObject body = new JSONObject();
+            body.put("query", query);
+            body.put("variables", vars);
+
+            String resp = postJson(GRAPHQL_URL, lcarsHeaders(idToken), body.toString());
+            JSONObject root = new JSONObject(resp);
+            if (root.has("errors")) throw new Exception("catalog: " + root.getJSONArray("errors"));
+
+            JSONObject apps = root.getJSONObject("data").getJSONObject("apps");
+            JSONArray items = apps.getJSONArray("items");
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.getJSONObject(i);
+                String uuid = it.optString("id");
+                String title = it.optString("title");
+                String store = "";
+                JSONArray variants = it.optJSONArray("variants");
+                if (variants != null && variants.length() > 0) {
+                    store = variants.getJSONObject(0).optString("appStore", "");
+                }
+                if (uuid.isEmpty() || title.isEmpty()) continue;
+                Game g = new Game(0, title, store);
+                g.uuid = uuid;
+                games.add(g);
+            }
+
+            JSONObject pageInfo = apps.getJSONObject("pageInfo");
+            if (!pageInfo.optBoolean("hasNextPage", false)) break;
+            cursor = pageInfo.optString("endCursor", "");
+            if (cursor.isEmpty()) break;
         }
         return games;
     }
