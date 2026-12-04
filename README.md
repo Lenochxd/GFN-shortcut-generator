@@ -8,10 +8,11 @@ Each shortcut opens the game directly in the GeForce NOW app, ready to play.
 ## What it does
 
 - Lists the full GeForce NOW catalog (title + store) and lets you search it.
-- Signs in to GeForce NOW once (NVIDIA device-authorization flow, no password is
-  stored — only a session token).
-- Resolves each game to its GeForce NOW **app id (UUID)** so the official app opens
-  the right title.
+- **Works without an account**: the public game list ships with a bundled
+  title→app-id map, so you can create shortcuts right away.
+- Signing in (optional) loads your **full library** — including owned games that
+  aren't in the public list — via NVIDIA's device-authorization flow. No password is
+  stored, only a session token.
 - Creates a home-screen shortcut for any game using a **pinned shortcut**
   (`ShortcutManager.requestPinShortcut`) with a legacy `INSTALL_SHORTCUT` broadcast
   fallback. Cocoon supports both.
@@ -30,10 +31,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Use
 
-1. Open the app, tap **Sign in**, open the shown link and enter the code, then approve.
-   The app polls automatically and loads the game list.
-2. Search or scroll to a game, tap it, then **Create**.
+1. Open the app and browse or search the game list.
+2. Tap a game, then **Create**.
 3. Confirm the shortcut on screen (Cocoon shows it on your home screen).
+
+Sign-in is only needed to see games you own that aren't in the public list:
+tap **Sign in**, open the shown link and enter the code, then approve. The app polls
+automatically and reloads the complete library.
 
 ## Launch behavior
 
@@ -52,6 +56,8 @@ game's details page in the official GeForce NOW app.
 
 ## How it works (technical)
 
+- Offline map: `assets/uuid_map.json` bundles the public game ids/titles to their
+  app UUIDs, so shortcuts work without signing in.
 - Sign-in: NVIDIA device flow at `login.nvidia.com/device/authorize` + `/token`
   (client id `q61ddeJrVt7O90Nl-P-N7I36yctih4Ml6FyXLrb6j-U`, default NVIDIA idp).
 - Region `vpcId`: `GET https://prod.cloudmatchbeta.nvidiagrid.net/v2/serverInfo`
@@ -61,9 +67,12 @@ game's details page in the official GeForce NOW app.
   (authorised by the `id_token` and the standard LCARS headers). This lists every
   game the account can see — including owned titles that aren't in the public list.
 
-A read-only public list (`static.nvidiagrid.net/.../gfnpc-en-US.json`) is shown before
-sign-in as a quick preview; after sign-in it is replaced by the complete catalog. The
-deep link uses each game's app UUID.
+The public list (1550 titles) and the bundled map are shown without an account; after
+sign-in it is replaced by the complete catalog (~6400 titles). The deep link uses each
+game's app UUID.
+
+To refresh the offline map after NVIDIA changes the catalog, regenerate
+`assets/uuid_map.json` with the signed-in catalog (see the CI/CD section for signing).
 
 ## CI/CD
 

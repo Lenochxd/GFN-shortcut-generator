@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,8 +26,15 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
@@ -40,6 +48,9 @@ public class MainActivity extends Activity {
     private final List<Game> allGames = new ArrayList<>();
     private final List<Game> filtered = new ArrayList<>();
     private GameAdapter adapter;
+
+    private final Map<String, String> bundledCms = new HashMap<>();
+    private final Map<String, String> bundledTitle = new HashMap<>();
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -85,14 +96,38 @@ public class MainActivity extends Activity {
         });
 
         refreshStatus();
+        loadBundledUuidMap();
         loadGames();
     }
 
     private void refreshStatus() {
         if (GameStore.idToken(this) != null) {
-            status.setText("Signed in");
+            status.setText("Signed in — full library");
         } else {
-            status.setText("Not signed in — sign in to create shortcuts");
+            status.setText("Signed out — shortcuts work for listed games; sign in for your full library");
+        }
+    }
+
+    /** Reads the bundled public-game UUID map so shortcuts work without an account. */
+    private void loadBundledUuidMap() {
+        try {
+            InputStream is = getAssets().open("uuid_map.json");
+            byte[] buf = new byte[is.available()];
+            is.read(buf);
+            is.close();
+            JSONObject root = new JSONObject(new String(buf, StandardCharsets.UTF_8));
+            JSONObject c = root.getJSONObject("c");
+            JSONObject t = root.getJSONObject("t");
+            for (Iterator<String> it = c.keys(); it.hasNext(); ) {
+                String k = it.next();
+                bundledCms.put(k, c.getString(k));
+            }
+            for (Iterator<String> it = t.keys(); it.hasNext(); ) {
+                String k = it.next();
+                bundledTitle.put(k, t.getString(k));
+            }
+        } catch (Exception e) {
+            Log.w("GFNShortcuts", "bundled uuid map load failed: " + e);
         }
     }
 
@@ -101,6 +136,11 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 List<Game> games = GfnApi.fetchPublicList();
+                for (Game g : games) {
+                    String uuid = bundledCms.get(Long.toString(g.cmsId));
+                    if (uuid == null) uuid = bundledTitle.get(g.title.trim().toLowerCase());
+                    if (uuid != null) g.uuid = uuid;
+                }
                 runOnUiThread(() -> {
                     allGames.clear();
                     allGames.addAll(games);
@@ -239,7 +279,7 @@ public class MainActivity extends Activity {
         if (uuid == null) {
             new AlertDialog.Builder(this)
                     .setTitle(game.title)
-                    .setMessage("You need to sign in before creating shortcuts.")
+                    .setMessage("This game isn't in the offline list, so a shortcut needs your GeForce NOW account to find it.")
                     .setPositiveButton("Sign in", (d, w) -> beginSignIn())
                     .setNegativeButton("Cancel", null)
                     .show();
