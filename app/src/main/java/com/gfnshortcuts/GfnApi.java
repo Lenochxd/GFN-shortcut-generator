@@ -248,7 +248,14 @@ public class GfnApi {
                 + "&device_id=" + enc(deviceId)
                 + "&display_name=GFN%20Shortcuts"
                 + "&idp_id=" + enc(IDP_ID);
-        JSONObject o = new JSONObject(postForm(DEVICE_AUTHORIZE, h, form));
+        String resp = postForm(DEVICE_AUTHORIZE, h, form);
+        JSONObject o;
+        try {
+            o = new JSONObject(resp);
+        } catch (Exception e) {
+            int len = resp == null ? 0 : resp.length();
+            throw new Exception("unexpected response from login server (length " + len + ")");
+        }
         DeviceCode d = new DeviceCode();
         d.userCode = o.getString("user_code");
         d.deviceCode = o.getString("device_code");
@@ -269,7 +276,18 @@ public class GfnApi {
                 + "&device_code=" + enc(deviceCode)
                 + "&client_id=" + enc(CLIENT_ID);
         String resp = postForm(TOKEN_URL, new HashMap<String, String>(), form);
-        JSONObject o = new JSONObject(resp);
+        if (resp == null || resp.trim().isEmpty()) {
+            // Empty response (e.g. a router/proxy quirk): treat as still pending
+            // and let the caller poll again.
+            return null;
+        }
+        JSONObject o;
+        try {
+            o = new JSONObject(resp);
+        } catch (Exception parseError) {
+            // Malformed body: treat as transient too, so a blip doesn't kill sign-in.
+            return null;
+        }
         if (o.has("error")) {
             String e = o.getString("error");
             if ("authorization_pending".equals(e) || "slow_down".equals(e)) return null;
