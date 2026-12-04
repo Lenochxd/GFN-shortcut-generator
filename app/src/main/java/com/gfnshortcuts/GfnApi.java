@@ -9,8 +9,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -129,75 +127,48 @@ public class GfnApi {
         return sb.toString();
     }
 
-    // ----- Public-DNS fallback -----
+    // ----- Public-DNS fallback (DNS over HTTPS, since some routers block port 53) -----
 
     private static InetAddress resolveViaPublicDns(String host) {
         InetAddress cached = dnsCache.get(host);
         if (cached != null) return cached;
-        for (String dns : new String[]{"8.8.8.8", "1.1.1.1"}) {
+        // {ip, SNI hostname, DoH url prefix}
+        String[][] doh = {
+                {"8.8.8.8", "dns.google", "https://dns.google/resolve?name="},
+                {"1.1.1.1", "cloudflare-dns.com", "https://cloudflare-dns.com/dns-query?name="},
+        };
+        for (String[] e : doh) {
             try {
-                DatagramSocket sock = new DatagramSocket();
-                sock.setSoTimeout(4000);
-                byte[] query = buildDnsQuery(host);
-                sock.send(new DatagramPacket(query, query.length, InetAddress.getByName(dns), 53));
-                byte[] buf = new byte[1024];
-                DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                sock.receive(resp);
-                sock.close();
-                InetAddress ip = parseDnsAResponse(buf, resp.getLength());
-                if (ip != null) {
-                    dnsCache.put(host, ip);
-                    return ip;
+                String url = e[2] + URLEncoder.encode(host, "UTF-8") + "&type=A";
+                URL target = new URL(url);
+                URL byIp = new URL(target.getProtocol(), e[0], target.getPort(), target.getFile());
+                HttpsURLConnection c = (HttpsURLConnection) byIp.openConnection();
+                c.setSSLSocketFactory(new SniSocketFactory(InetAddress.getByName(e[0]), e[1]));
+                c.setHostnameVerifier((h, session) ->
+                        HttpsURLConnection.getDefaultHostnameVerifier().verify(e[1], session));
+                c.setRequestProperty("Accept", "application/dns-json");
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                if (c.getResponseCode() != 200) continue;
+                InputStream is = c.getInputStream();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[2048];
+                int n;
+                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                is.close();
+                JSONObject root = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                JSONArray answers = root.optJSONArray("Answer");
+                if (answers == null) continue;
+                for (int i = 0; i < answers.length(); i++) {
+                    JSONObject a = answers.getJSONObject(i);
+                    if (a.optInt("type") == 1) {
+                        InetAddress ip = InetAddress.getByName(a.getString("data"));
+                        dnsCache.put(host, ip);
+                        return ip;
+                    }
                 }
             } catch (Exception ignored) {
             }
-        }
-        return null;
-    }
-
-    /** Minimal DNS A-record query packet. */
-    private static byte[] buildDnsQuery(String host) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(new byte[]{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
-        for (String label : host.split("\\.")) {
-            byte[] b = label.getBytes(StandardCharsets.UTF_8);
-            out.write(b.length);
-            out.write(b);
-        }
-        out.write(0);
-        out.write(new byte[]{0x00, 0x01, 0x00, 0x01});
-        return out.toByteArray();
-    }
-
-    /** Extracts the first A record from a DNS response. */
-    private static InetAddress parseDnsAResponse(byte[] buf, int len) throws Exception {
-        int ancount = ((buf[6] & 0xFF) << 8) | (buf[7] & 0xFF);
-        int pos = 12;
-        while (pos < len && buf[pos] != 0) {
-            if ((buf[pos] & 0xC0) == 0xC0) { pos += 2; break; }
-            pos += 1 + (buf[pos] & 0xFF);
-        }
-        pos += 5; // null byte + QTYPE + QCLASS
-        for (int i = 0; i < ancount && pos + 12 <= len; i++) {
-            if ((buf[pos] & 0xC0) == 0xC0) {
-                pos += 2;
-            } else {
-                while (pos < len && buf[pos] != 0) {
-                    if ((buf[pos] & 0xC0) == 0xC0) { pos += 2; break; }
-                    pos += 1 + (buf[pos] & 0xFF);
-                }
-                if (pos < len && buf[pos] == 0) pos++;
-            }
-            if (pos + 10 > len) break;
-            int type = ((buf[pos] & 0xFF) << 8) | (buf[pos + 1] & 0xFF);
-            int rdlen = ((buf[pos + 8] & 0xFF) << 8) | (buf[pos + 9] & 0xFF);
-            pos += 10;
-            if (type == 1 && rdlen == 4 && pos + 4 <= len) {
-                byte[] ip = new byte[4];
-                System.arraycopy(buf, pos, ip, 0, 4);
-                return InetAddress.getByAddress(ip);
-            }
-            pos += rdlen;
         }
         return null;
     }
