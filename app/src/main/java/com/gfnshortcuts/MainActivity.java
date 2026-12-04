@@ -225,6 +225,13 @@ public class MainActivity extends Activity {
                 try {
                     tokens = GfnApi.pollToken(dc.deviceCode);
                 } catch (Exception e) {
+                    if (e instanceof java.io.IOException) {
+                        // Transient network/DNS problem: keep polling, don't abort.
+                        if (pollActive && pendingAuth != null) {
+                            handler.postDelayed(pollRunnable, dc.interval * 1000L);
+                        }
+                        return;
+                    }
                     runOnUiThread(() -> {
                         pollActive = false;
                         pendingAuth = null;

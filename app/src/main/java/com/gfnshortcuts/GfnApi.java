@@ -24,9 +24,6 @@ import java.util.List;
 import java.util.Map;
 
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SNIHostName;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /** GeForce NOW endpoints: device login, the public game list, and the catalog (UUID) lookup. */
@@ -54,7 +51,7 @@ public class GfnApi {
 
     /**
      * Performs a request with up to 3 retries and, if system DNS can't resolve the
-     * host, falls back to a public DNS resolver (8.8.8.8 / 1.1.1.1) and connects to
+     * host, falls back to a public DNS resolver (DNS over HTTPS) and connects to
      * the resolved IP with SNI preserved.
      */
     private static String request(String method, String url, Map<String, String> headers, String body,
@@ -93,7 +90,7 @@ public class GfnApi {
             c = (HttpURLConnection) byIp.openConnection();
             if (c instanceof HttpsURLConnection) {
                 HttpsURLConnection https = (HttpsURLConnection) c;
-                https.setSSLSocketFactory(new SniSocketFactory(ip, host));
+                https.setSSLSocketFactory(new SniSocketFactory(host));
                 https.setHostnameVerifier((hostname, session) ->
                         HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session));
             }
@@ -143,13 +140,16 @@ public class GfnApi {
                 URL target = new URL(url);
                 URL byIp = new URL(target.getProtocol(), e[0], target.getPort(), target.getFile());
                 HttpsURLConnection c = (HttpsURLConnection) byIp.openConnection();
-                c.setSSLSocketFactory(new SniSocketFactory(InetAddress.getByName(e[0]), e[1]));
+                c.setSSLSocketFactory(new SniSocketFactory(e[1]));
                 c.setHostnameVerifier((h, session) ->
                         HttpsURLConnection.getDefaultHostnameVerifier().verify(e[1], session));
                 c.setRequestProperty("Accept", "application/dns-json");
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(8000);
-                if (c.getResponseCode() != 200) continue;
+                if (c.getResponseCode() != 200) {
+                    android.util.Log.e("GFNShortcuts", "DoH " + e[1] + " HTTP " + c.getResponseCode());
+                    continue;
+                }
                 InputStream is = c.getInputStream();
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 byte[] buf = new byte[2048];
@@ -164,52 +164,44 @@ public class GfnApi {
                     if (a.optInt("type") == 1) {
                         InetAddress ip = InetAddress.getByName(a.getString("data"));
                         dnsCache.put(host, ip);
+                        android.util.Log.i("GFNShortcuts", "DoH resolved " + host + " -> " + ip);
                         return ip;
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                android.util.Log.e("GFNShortcuts", "DoH attempt " + e[1] + " failed: " + ex, ex);
             }
         }
         return null;
     }
 
-    /** SSLSocketFactory that connects to a resolved IP but keeps SNI/hostname intact. */
+    /** SSLSocketFactory that lets the URL use an IP while TLS uses the real hostname (SNI). */
     private static final class SniSocketFactory extends SSLSocketFactory {
         private final SSLSocketFactory base = (SSLSocketFactory) SSLSocketFactory.getDefault();
-        private final InetAddress ip;
         private final String host;
 
-        SniSocketFactory(InetAddress ip, String host) {
-            this.ip = ip;
+        SniSocketFactory(String host) {
             this.host = host;
         }
 
-        private Socket connect(Socket s) throws IOException {
-            SSLSocket ssl = (SSLSocket) s;
-            try {
-                SSLParameters params = ssl.getSSLParameters();
-                params.setServerNames(Collections.singletonList(new SNIHostName(host)));
-                ssl.setSSLParameters(params);
-            } catch (Exception ignored) {
-            }
-            ssl.connect(new InetSocketAddress(ip, 443), 15000);
-            return ssl;
+        @Override public Socket createSocket(Socket s, String h, int port, boolean autoClose) throws IOException {
+            // The caller's plain socket is already connected to the IP; wrap it with
+            // TLS using the real hostname for SNI.
+            return base.createSocket(s, host, port, autoClose);
         }
-
         @Override public Socket createSocket(String h, int port) throws IOException {
-            return connect(base.createSocket());
+            Socket plain = new Socket();
+            plain.connect(new InetSocketAddress(h, port), 15000);
+            return createSocket(plain, h, port, true);
         }
         @Override public Socket createSocket(String h, int port, InetAddress localHost, int localPort) throws IOException {
-            return connect(base.createSocket());
+            return createSocket(h, port);
         }
         @Override public Socket createSocket(InetAddress h, int port) throws IOException {
-            return connect(base.createSocket());
+            return createSocket(h.getHostAddress(), port);
         }
         @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
-            return connect(base.createSocket());
-        }
-        @Override public Socket createSocket(Socket s, String h, int port, boolean autoClose) throws IOException {
-            return connect(base.createSocket());
+            return createSocket(address.getHostAddress(), port);
         }
         @Override public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
         @Override public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
