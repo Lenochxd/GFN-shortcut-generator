@@ -4,17 +4,32 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /** GeForce NOW endpoints: device login, the public game list, and the catalog (UUID) lookup. */
 public class GfnApi {
@@ -36,9 +51,57 @@ public class GfnApi {
 
     // ----- HTTP helpers -----
 
+    /** Small cache of host -> IP resolved via public DNS, for the fallback path. */
+    private static final Map<String, InetAddress> dnsCache = new HashMap<>();
+
+    /**
+     * Performs a request with up to 3 retries and, if system DNS can't resolve the
+     * host, falls back to a public DNS resolver (8.8.8.8 / 1.1.1.1) and connects to
+     * the resolved IP with SNI preserved.
+     */
     private static String request(String method, String url, Map<String, String> headers, String body,
                                   String contentType) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        IOException lastIo = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return requestOnce(method, url, headers, body, contentType, false);
+            } catch (UnknownHostException e) {
+                lastIo = e;
+                break; // system DNS failed; use the public-DNS fallback directly
+            } catch (IOException e) {
+                lastIo = e;
+                if (attempt < 3) {
+                    try { Thread.sleep(1000L * attempt); } catch (InterruptedException ignored) { }
+                }
+            }
+        }
+        try {
+            return requestOnce(method, url, headers, body, contentType, true);
+        } catch (Exception e) {
+            if (lastIo != null) throw lastIo;
+            throw e;
+        }
+    }
+
+    private static String requestOnce(String method, String url, Map<String, String> headers, String body,
+                                      String contentType, boolean dnsFallback) throws Exception {
+        URL target = new URL(url);
+        HttpURLConnection c;
+        if (dnsFallback) {
+            String host = target.getHost();
+            InetAddress ip = resolveViaPublicDns(host);
+            if (ip == null) throw new UnknownHostException(host);
+            URL byIp = new URL(target.getProtocol(), ip.getHostAddress(), target.getPort(), target.getFile());
+            c = (HttpURLConnection) byIp.openConnection();
+            if (c instanceof HttpsURLConnection) {
+                HttpsURLConnection https = (HttpsURLConnection) c;
+                https.setSSLSocketFactory(new SniSocketFactory(ip, host));
+                https.setHostnameVerifier((hostname, session) ->
+                        HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session));
+            }
+        } else {
+            c = (HttpURLConnection) target.openConnection();
+        }
         c.setRequestMethod(method);
         c.setConnectTimeout(15000);
         c.setReadTimeout(30000);
@@ -64,6 +127,121 @@ public class GfnApi {
         while ((line = r.readLine()) != null) sb.append(line).append('\n');
         r.close();
         return sb.toString();
+    }
+
+    // ----- Public-DNS fallback -----
+
+    private static InetAddress resolveViaPublicDns(String host) {
+        InetAddress cached = dnsCache.get(host);
+        if (cached != null) return cached;
+        for (String dns : new String[]{"8.8.8.8", "1.1.1.1"}) {
+            try {
+                DatagramSocket sock = new DatagramSocket();
+                sock.setSoTimeout(4000);
+                byte[] query = buildDnsQuery(host);
+                sock.send(new DatagramPacket(query, query.length, InetAddress.getByName(dns), 53));
+                byte[] buf = new byte[1024];
+                DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                sock.receive(resp);
+                sock.close();
+                InetAddress ip = parseDnsAResponse(buf, resp.getLength());
+                if (ip != null) {
+                    dnsCache.put(host, ip);
+                    return ip;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    /** Minimal DNS A-record query packet. */
+    private static byte[] buildDnsQuery(String host) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+        for (String label : host.split("\\.")) {
+            byte[] b = label.getBytes(StandardCharsets.UTF_8);
+            out.write(b.length);
+            out.write(b);
+        }
+        out.write(0);
+        out.write(new byte[]{0x00, 0x01, 0x00, 0x01});
+        return out.toByteArray();
+    }
+
+    /** Extracts the first A record from a DNS response. */
+    private static InetAddress parseDnsAResponse(byte[] buf, int len) throws Exception {
+        int ancount = ((buf[6] & 0xFF) << 8) | (buf[7] & 0xFF);
+        int pos = 12;
+        while (pos < len && buf[pos] != 0) {
+            if ((buf[pos] & 0xC0) == 0xC0) { pos += 2; break; }
+            pos += 1 + (buf[pos] & 0xFF);
+        }
+        pos += 5; // null byte + QTYPE + QCLASS
+        for (int i = 0; i < ancount && pos + 12 <= len; i++) {
+            if ((buf[pos] & 0xC0) == 0xC0) {
+                pos += 2;
+            } else {
+                while (pos < len && buf[pos] != 0) {
+                    if ((buf[pos] & 0xC0) == 0xC0) { pos += 2; break; }
+                    pos += 1 + (buf[pos] & 0xFF);
+                }
+                if (pos < len && buf[pos] == 0) pos++;
+            }
+            if (pos + 10 > len) break;
+            int type = ((buf[pos] & 0xFF) << 8) | (buf[pos + 1] & 0xFF);
+            int rdlen = ((buf[pos + 8] & 0xFF) << 8) | (buf[pos + 9] & 0xFF);
+            pos += 10;
+            if (type == 1 && rdlen == 4 && pos + 4 <= len) {
+                byte[] ip = new byte[4];
+                System.arraycopy(buf, pos, ip, 0, 4);
+                return InetAddress.getByAddress(ip);
+            }
+            pos += rdlen;
+        }
+        return null;
+    }
+
+    /** SSLSocketFactory that connects to a resolved IP but keeps SNI/hostname intact. */
+    private static final class SniSocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory base = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        private final InetAddress ip;
+        private final String host;
+
+        SniSocketFactory(InetAddress ip, String host) {
+            this.ip = ip;
+            this.host = host;
+        }
+
+        private Socket connect(Socket s) throws IOException {
+            SSLSocket ssl = (SSLSocket) s;
+            try {
+                SSLParameters params = ssl.getSSLParameters();
+                params.setServerNames(Collections.singletonList(new SNIHostName(host)));
+                ssl.setSSLParameters(params);
+            } catch (Exception ignored) {
+            }
+            ssl.connect(new InetSocketAddress(ip, 443), 15000);
+            return ssl;
+        }
+
+        @Override public Socket createSocket(String h, int port) throws IOException {
+            return connect(base.createSocket());
+        }
+        @Override public Socket createSocket(String h, int port, InetAddress localHost, int localPort) throws IOException {
+            return connect(base.createSocket());
+        }
+        @Override public Socket createSocket(InetAddress h, int port) throws IOException {
+            return connect(base.createSocket());
+        }
+        @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+            return connect(base.createSocket());
+        }
+        @Override public Socket createSocket(Socket s, String h, int port, boolean autoClose) throws IOException {
+            return connect(base.createSocket());
+        }
+        @Override public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
+        @Override public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
     }
 
     private static String postJson(String url, Map<String, String> headers, String body) throws Exception {
