@@ -413,15 +413,29 @@ public class GfnApi {
                 JSONObject it = items.getJSONObject(i);
                 String uuid = it.optString("id");
                 String title = it.optString("title");
-                String store = "";
+                if (uuid.isEmpty() || title.isEmpty()) continue;
                 JSONArray variants = it.optJSONArray("variants");
                 if (variants != null && variants.length() > 0) {
-                    store = variants.getJSONObject(0).optString("appStore", "");
+                    // One entry per store variant, so e.g. the Steam version of a
+                    // game appears separately from the Ubisoft Connect version.
+                    for (int j = 0; j < variants.length(); j++) {
+                        JSONObject v = variants.getJSONObject(j);
+                        String storeCode = v.optString("appStore", "");
+                        long cmsId = 0;
+                        try {
+                            cmsId = Long.parseLong(v.optString("id", "0"));
+                        } catch (NumberFormatException ignored) {
+                        }
+                        Game g = new Game(cmsId, title, prettyStore(storeCode));
+                        g.storeCode = storeCode;
+                        g.uuid = uuid;
+                        games.add(g);
+                    }
+                } else {
+                    Game g = new Game(0, title, "");
+                    g.uuid = uuid;
+                    games.add(g);
                 }
-                if (uuid.isEmpty() || title.isEmpty()) continue;
-                Game g = new Game(0, title, store);
-                g.uuid = uuid;
-                games.add(g);
             }
 
             JSONObject pageInfo = apps.getJSONObject("pageInfo");
@@ -430,5 +444,19 @@ public class GfnApi {
             if (cursor.isEmpty()) break;
         }
         return games;
+    }
+
+    /** Human-readable store name from the catalog's app-store code. */
+    private static String prettyStore(String code) {
+        switch (code == null ? "" : code) {
+            case "STEAM": return "Steam";
+            case "EPIC": return "Epic";
+            case "UPLAY": return "Ubisoft Connect";
+            case "EA_APP": return "EA app";
+            case "XBOX": return "Xbox";
+            case "GOG": return "GOG";
+            case "BATTLE_NET": return "Battle.net";
+            default: return code == null ? "" : code;
+        }
     }
 }

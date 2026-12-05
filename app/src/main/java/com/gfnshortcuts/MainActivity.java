@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
 
     private final Map<String, String> bundledCms = new HashMap<>();
     private final Map<String, String> bundledTitle = new HashMap<>();
+    private final Map<String, String> bundledStore = new HashMap<>();
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -126,6 +127,13 @@ public class MainActivity extends Activity {
                 String k = it.next();
                 bundledTitle.put(k, t.getString(k));
             }
+            JSONObject s = root.optJSONObject("s");
+            if (s != null) {
+                for (Iterator<String> it = s.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    bundledStore.put(k, s.getString(k));
+                }
+            }
         } catch (Exception e) {
             Log.w("GFNShortcuts", "bundled uuid map load failed: " + e);
         }
@@ -137,9 +145,11 @@ public class MainActivity extends Activity {
             try {
                 List<Game> games = GfnApi.fetchPublicList();
                 for (Game g : games) {
-                    String uuid = bundledCms.get(Long.toString(g.cmsId));
+                    String key = Long.toString(g.cmsId);
+                    String uuid = bundledCms.get(key);
                     if (uuid == null) uuid = bundledTitle.get(g.title.trim().toLowerCase());
                     if (uuid != null) g.uuid = uuid;
+                    g.storeCode = bundledStore.get(key);
                 }
                 runOnUiThread(() -> {
                     allGames.clear();
@@ -306,6 +316,11 @@ public class MainActivity extends Activity {
         launch.setAction(Intent.ACTION_VIEW);
         launch.putExtra("uuid", game.uuid);
         launch.putExtra("title", game.title);
+        if (game.storeCode != null && !game.storeCode.isEmpty()) {
+            launch.putExtra("store", game.storeCode);
+        }
+
+        String shortcutId = "game-" + game.uuid.replace("-", "") + "-" + game.cmsId;
 
         // Modern pinned shortcut (Cocoon supports CONFIRM_PIN_SHORTCUT).
         ShortcutManager sm = getSystemService(ShortcutManager.class);
@@ -313,7 +328,7 @@ public class MainActivity extends Activity {
         GameStore.log(this, "createShortcut isRequestPinShortcutSupported="
                 + (sm != null && sm.isRequestPinShortcutSupported()));
         if (sm != null && sm.isRequestPinShortcutSupported()) {
-            ShortcutInfo si = new ShortcutInfo.Builder(this, "game-" + game.uuid.replace("-", ""))
+            ShortcutInfo si = new ShortcutInfo.Builder(this, shortcutId)
                     .setShortLabel(game.title)
                     .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
                     .setIntent(launch)

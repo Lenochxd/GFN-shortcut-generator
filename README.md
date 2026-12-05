@@ -66,6 +66,9 @@ game's details page in the official GeForce NOW app.
   `apps(vpcId, language, first, after, filters) { pageInfo { … } items { id title variants { id appStore } } }`
   (authorised by the `id_token` and the standard LCARS headers). This lists every
   game the account can see — including owned titles that aren't in the public list.
+  Each store variant (Steam, Ubisoft Connect, Epic, …) is listed separately, and
+  shortcuts pass the variant through the deep link's `store` parameter so the right
+  version opens in GeForce NOW.
 
 The public list (1550 titles) and the bundled map are shown without an account; after
 sign-in it is replaced by the complete catalog (~6400 titles). The deep link uses each
